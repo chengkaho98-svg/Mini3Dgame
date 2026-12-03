@@ -138,13 +138,15 @@ npm run test:browser  # 真實遊戲入面跑：機關、bot、軟糖柱、手�
 
 ## 📖 AI 開發 Playbook
 
-雙語 20 頁客戶演示簡報，由 `build_ppt.py` 生成：
+雙語 22 頁客戶演示簡報，由 `build_ppt.py` 生成：
 
 - `糖糖大亂鬥_AI開發Playbook.pptx` — 中文書面語版
 - `AI_Game_Development_Playbook_EN.pptx` — English edition
 
-內容：遊戲簡介、開發流程、本地 AI 引擎（ZGX NANO × GLM-5.3-Flash-FP8）、技術棧、
-13 個開發步驟（Prompt＋實際截圖）、成果指標。`render_ppt.ps1` 可渲染預覽圖。
+內容：遊戲簡介、人機協作開發循環、App 開發全流程（六階段）、提示詞撰寫守則
+（四要素＋優化前後對照）、本地 AI 引擎（ZGX NANO × GLM-5.3-Flash-FP8）、技術棧、
+13 個開發步驟（Prompt＋實際截圖）、AI 分析架構、成果指標。`render_ppt.ps1` 可渲染
+預覽圖；`tools/ppt_orphans.ps1`＋`tools/ppt-orphans.js` 檢查孤字斷行。
 
 ## 📄 授權
 
