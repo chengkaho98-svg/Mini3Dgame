@@ -3,6 +3,7 @@
 //   node tests/levels.test.js   (or: npm test)
 'use strict';
 const assert = require('assert');
+const { hazardAt } = require('./coin-spots.js');
 let fails = 0;
 const check = (cond, msg) => { if(!cond){ fails++; console.error('  FAIL: ' + msg); } };
 
@@ -77,6 +78,10 @@ for(let li = 0; li < LV.length; li++){
   for(const c of L.coins){
     check(c.length === 3 && c.every(finite), tag + 'coin [x,y,z] with numbers');
     check(c[2] > L.spawn[2] && c[2] < L.ring[0][2], tag + 'coin z=' + c[2] + ' is between start and finish');
+    // a coin inside a hazard (under a crusher, in a spinning arm…) cannot be
+    // picked up without taking the hit — coins mark the SAFE line
+    const hz = hazardAt(L, c[0], c[2]);
+    check(!hz, tag + 'coin at x=' + c[0] + ' z=' + c[2] + ' overlaps a ' + hz);
   }
 }
 

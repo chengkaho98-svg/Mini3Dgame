@@ -171,23 +171,55 @@ T.suite('obstacles', async t => {
     }
   }
 
-  // a standing bean in the sweep path is still knocked over by both
+  // SPINNING ARMS ONLY BLOCK: a bean standing in the sweep path is shoved out
+  // of the way like by a moving wall, and stays on its feet the whole time
   {
     t.race(0, { bots: 0 });                       // L1 windmill at z=18
     const P = t.human();
     t.teleport(P, 0, 0.05, 18);
-    let hit = false;
-    await t.steps(8, () => { if(!P.body.upright) hit = true; });
-    t.ok(hit, 'windmill still knocks over a bean standing in its path');
+    let tripped = false, launched = 0, moved = 0;
+    const x0 = P.body.pos.x, z0 = P.body.pos.z;
+    await t.steps(8, () => {
+      if(!P.body.upright) tripped = true;
+      launched = Math.max(launched, P.body.vel.y, Math.hypot(P.body.vel.x, P.body.vel.z));
+      moved = Math.max(moved, Math.hypot(P.body.pos.x - x0, P.body.pos.z - z0));
+    });
+    t.ok(!tripped, 'windmill blades never knock a bean down');
+    t.ok(moved > 0.3, '…they shove it out of the way instead', 'moved ' + moved.toFixed(2) + ' m');
+    t.ok(launched < 1, '…with a push, not a launch', 'peak speed ' + launched.toFixed(1) + ' m/s');
   }
   {
     t.race(3, { bots: 0 });                       // L4 rotator at z=22, r=3.4
     const P = t.human();
     const o = LV[3].obstacles.find(x => x.k === 'rotator');
     t.teleport(P, o.x, 0.05, o.z + o.r * 0.57);
-    let hit = false;
-    await t.steps(2 * Math.PI / o.speed + 1, () => { if(!P.body.upright) hit = true; });
-    t.ok(hit, 'rotator still knocks over a bean standing in its path');
+    let tripped = false, launched = 0, moved = 0;
+    const z0 = P.body.pos.z;
+    await t.steps(2 * Math.PI / o.speed + 1, () => {
+      if(!P.body.upright) tripped = true;
+      launched = Math.max(launched, P.body.vel.y, Math.hypot(P.body.vel.x, P.body.vel.z));
+      moved = Math.max(moved, Math.abs(P.body.pos.z - z0));
+    });
+    t.ok(!tripped, 'rotator arms never knock a bean down');
+    t.ok(moved > 0.2, '…they push it along instead', 'moved ' + moved.toFixed(2) + ' m');
+    t.ok(launched < 1, '…with a push, not a launch', 'peak speed ' + launched.toFixed(1) + ' m/s');
+  }
+
+  // A PISTON NEVER THROWS A BEAN BACKWARDS: stand just inside the slab's
+  // landing zone until it comes down. The bean is squashed where it stands.
+  {
+    t.race(0, { bots: 0 });                       // L1 full-width crusher at z=63.5
+    const P = t.human();
+    const o = LV[0].obstacles.find(x => x.k === 'crusher');
+    const z0 = o.z - 0.9;
+    t.teleport(P, 0, 0.05, z0);
+    let minZ = 99, crushed = false;
+    await t.steps(2 * 2 / o.spd + 0.5, () => {
+      if(!P.body.upright) crushed = true;
+      minZ = Math.min(minZ, P.body.pos.z);
+    });
+    t.ok(crushed, 'the slab landing on a bean still squashes it');
+    t.ok(minZ >= z0 - 0.05, '…but never throws it back out the way it came', 'lowest z=' + minZ.toFixed(2) + ', started at ' + z0.toFixed(2));
   }
 
   // falling-tile bridge (L5): stepping on ONE tile drops that tile only
@@ -206,14 +238,16 @@ T.suite('obstacles', async t => {
     t.ok(others.every(b => b.state === 'idle' && b.mesh.material.emissive.getHex() === 0x111144),
       'the other 14 tiles stay put and keep their colour');
     await t.step(0.75);
-    t.eq(mid.state, 'falling', 'armed tile drops after 0.7s');
+    t.eq(mid.state, 'armed', 'the tile is still shaking at 0.75s (time to step off)');
+    await t.step(0.25);
+    t.eq(mid.state, 'falling', 'armed tile drops after 0.9s');
     t.ok(mid.disabled === true, 'a falling tile is no longer standable');
     await t.step(1.6);
     t.eq(mid.state, 'gone', 'fallen tile disappears');
     t.eq(P.falls, 1, 'a bean standing on the dropped tile falls into the void');
     t.ok(P.body.pos.z < 33 || P.body.pos.z > 45.5, 'respawn is on solid road, not on the tile bridge', 'respawn z=' + P.body.pos.z.toFixed(1));
-    await t.step(2.3);
-    t.eq(mid.state, 'idle', 'tile comes back after ~2.2s');
+    await t.step(1.9);
+    t.eq(mid.state, 'idle', 'tile comes back after ~1.8s');
     t.ok(mid.mesh.visible && !mid.disabled && mid.mesh.material.emissive.getHex() === 0x111144, 'returned tile is standable and back to its colour');
   }
 });
@@ -471,8 +505,12 @@ T.suite('analytics', async t => {
   t.between(sum, 98, 102, 'win% adds up to 100 while everyone is still racing');
   t.ok(wins().every(w => w >= 0 && w <= 100), 'no win% outside 0..100');
   let first = null;
-  for(let i = 0; i < 400 && !first; i++){ D.advance(0.25); AN.update(D.racers, D.S, 0.25); first = D.racers.find(r => r.finished); }
+  // two bots can cross inside the same quarter-second, so take the rank-1
+  // finisher, not merely the first finished one in roster order
+  const winner = () => D.racers.filter(r => r.finished).sort((a, b) => a.finishRank - b.finishRank)[0] || null;
+  for(let i = 0; i < 400 && !first; i++){ D.advance(0.25); AN.update(D.racers, D.S, 0.25); first = winner(); }
   t.ok(!!first, 'a bot eventually finishes');
+  t.eq(first && winner() && winner().name, first && first.name, 'the rank-1 finisher does not change once somebody has won');
   sample(8);
   const w = new Map(D.racers.map(r => [r, AN.racers.get(r).win]));
   t.near(w.get(first), 100, 0.5, 'the winner shows 100%');

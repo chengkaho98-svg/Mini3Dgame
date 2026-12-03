@@ -23,12 +23,25 @@ const STEP_UP = 0.36;   // max ledge a capsule walks up automatically
 const PAL = {
   candyPink:0xff5c9d, candyBlue:0x33c6ff, candyYellow:0xffd23e, candyGreen:0x58e06c,
   candyPurple:0xa25cff, candyOrange:0xff8a3d, candyWhite:0xfff7f2, candyDeep:0xe6486e,
-  foam:0xbfe9ff, foamDeep:0x7fd0f7, gunMetal:0x5b6478, cream:0xfff3d6,
+  foam:0xbfe9ff, foamDeep:0x7fd0f7, gunMetal:0x77819c, cream:0xfff3d6,
   honey:0xffb347, honeyDeep:0xd9902a, mint:0xaef4d8, bubblegum:0xffa3d1,
   trackBlue:0x4f74ff, trackPurple:0x7a4fff, darkPlum:0x2b1b4e,
   jelly:0x7ce8a4, jellyDeep:0x3fae6e, stormGray:0x8a93c8, red:0xff4d4d
 };
 window._PAL = PAL;
+
+// Walkable surfaces share one look in every level: a pale "icing" top framed
+// by a dark kerb band. Every theme's water is a close cousin of its old road
+// colour (blue road on blue water, orange on orange…), so the floor only read
+// by its thin rails. Pale top + dark kerb reads against water of any colour.
+const WALK = {
+  street:  { top:0xfbeed6, kerb:0x2a48c8 },
+  factory: { top:0xece6f7, kerb:0x2a2f8f },
+  canyon:  { top:0xeaf5da, kerb:0x1f7a4c },
+  honey:   { top:0xfdf0cf, kerb:0x9a5208 },
+  storm:   { top:0xebe4f8, kerb:0x5330c8 }
+};
+const walkColors = L => WALK[L.theme] || WALK.street;
 
 // ---------- material helpers ----------
 const MAT_CACHE = new Map();
@@ -535,13 +548,16 @@ function buildGap(g, L, o){
       if(!RT._chevTex){
         const cc = document.createElement('canvas'); cc.width = 128; cc.height = 128;
         const cx2 = cc.getContext('2d');
+        // saturated orange with a dark outline: the arrows must read on the
+        // pale walking surface, where plain yellow all but disappears
         cx2.clearRect(0,0,128,128);
-        cx2.fillStyle = 'rgba(255,170,20,1)';
+        cx2.fillStyle = '#ff5a00';
+        cx2.strokeStyle = '#4a1d00'; cx2.lineWidth = 10; cx2.lineJoin = 'round';
         cx2.beginPath();
         // chevron pointing "up" in texture space (+v) → toward the gap
         cx2.moveTo(64, 14); cx2.lineTo(112, 62); cx2.lineTo(84, 62);
         cx2.lineTo(84, 112); cx2.lineTo(44, 112); cx2.lineTo(44, 62);
-        cx2.lineTo(16, 62); cx2.closePath(); cx2.fill();
+        cx2.lineTo(16, 62); cx2.closePath(); cx2.stroke(); cx2.fill();
         RT._chevTex = new THREE.CanvasTexture(cc);
         RT._chevTex.wrapS = RT._chevTex.wrapT = THREE.RepeatWrapping;
       }
@@ -550,7 +566,7 @@ function buildGap(g, L, o){
       })));
       lane.rotation.set(-Math.PI/2, 0, Math.PI);   // chevrons point +z, toward the gap
       lane.scale.set(w - 0.8, laneLen, 1);   // spans the road (w = gap width incl. shoulders)
-      lane.position.set(cx, 0.03, laneEnd - laneLen/2);
+      lane.position.set(cx, 0.045, laneEnd - laneLen/2);
       // texture v runs along the strip; repeat so ~2m per chevron
       lane.material.map = own(RT._chevTex.clone());
       lane.material.map.needsUpdate = true;
@@ -580,16 +596,18 @@ function buildGap(g, L, o){
 }
 
 // --- static platform island ---
+// Same read as the road: dark body, pale top with a thin kerb border.
 function buildPlat(g, L, o){
   const w = o.w||3, d = o.d||3, y = o.y||0;
   const th = 0.55;
-  const p = makeBox(w, th, d, PAL.jelly, {rough:0.5, emissive:0x0e3a22, ei:0.35});
+  const W = walkColors(L);
+  const p = makeBox(w, th, d, W.kerb, {rough:0.6});
   p.position.set(o.x, y - th/2, o.z);
   p.castShadow = true; p.receiveShadow = true;
   g.add(p);
-  const rim = makeBox(w*0.9, 0.06, d*0.9, PAL.mint, {emissive:0x1a4433, ei:0.4});
-  rim.position.set(o.x, y+0.01, o.z);
-  g.add(rim);
+  const top = makeBox(w - 0.36, 0.05, d - 0.36, W.top, {rough:0.8});
+  top.position.set(o.x, y - 0.005, o.z);   // top face sits 2cm proud, like the road plate
+  g.add(top);
   RT.boards.push({x:o.x, z:o.z, hx:w/2, hz:d/2, y:y});
   if(y > 0.4){
     addSolidBox(o.x, y - th/2, o.z, w/2, th/2, d/2, 'platside');
@@ -652,8 +670,8 @@ function buildDisc(g, L, o){
 }
 
 // --- falling-tile bridge (Tip-Toe style): tiles drop after being stepped on ---
-// Timings are casual-friendly: 0.7s of shaking before a tile drops (enough
-// to step off it), and it is back 2.2s after it has fallen.
+// Timings are casual-friendly: 0.9s of shaking before a tile drops (plenty of
+// time to step off it), and it is back 1.8s after it has fallen.
 function buildTiles(g, L, o){
   const rows = o.rows||4, cols = o.cols||3, cw = o.cw||2.6, cd = o.cd||3.4;
   const z = o.z;
@@ -685,7 +703,7 @@ function buildTiles(g, L, o){
         // _stood is set by the physics step for every racer whose feet are on
         // this tile (main.js stepBody) — nothing else arms a tile
         if(tl._stood && !tl.disabled){
-          tl.state = 'armed'; tl.timer = 0.7;
+          tl.state = 'armed'; tl.timer = 0.9;
           setEmissive(tl.material, 0x881111);
         }
         tl._stood = false;
@@ -702,7 +720,7 @@ function buildTiles(g, L, o){
         tl.mesh.position.y -= tl.fallV*dt;
         tl.mesh.rotation.x += dt*1.6;
         if(tl.fallT > 1.4){
-          tl.state = 'gone'; tl.respawnT = 2.2;
+          tl.state = 'gone'; tl.respawnT = 1.8;
           tl.mesh.visible = false;
         }
       } else if(tl.state === 'gone'){
@@ -826,22 +844,45 @@ function buildPodium(g, L){
   ring.rotation.x = Math.PI/2;
   ring.position.set(rb[0], rb[1]-0.35, rb[2]);
   g.add(ring);
-  // start gate
+  // start line. The poles stand well outside the road and carry NO overhead
+  // banner: the chase camera trails the runner by ~8.5m at ~6m height and
+  // passes straight through z=4 a second into the race, so a banner here
+  // swept across the middle of the view at every start.
+  const hr0 = Math.min(Math.abs(L.road[0][0]), L.road[1][0]);
   for(let si=0; si<2; si++){
-    const s = si===0?-1:1;
-    const pole = makeCyl(0.14, 5.2, PAL.candyBlue);
-    pole.position.set(s*3.4, 2.6, 4);
+    const s = si===0 ? -1 : 1;
+    const col = si===0 ? PAL.candyPink : PAL.candyBlue;
+    const px = s*(hr0 + 1.8);
+    const pole = makeCyl(0.16, 5.6, PAL.candyWhite);
+    pole.position.set(px, 2.8, 4);
     g.add(pole);
+    for(let b = 0; b < 3; b++){
+      const ring = new THREE.Mesh(_GEO.torus, mat(col, {emissive:0x223344, ei:0.4}));
+      ring.rotation.x = Math.PI/2;
+      ring.scale.setScalar(0.17);
+      ring.position.set(px, 0.9 + b*1.7, 4);
+      g.add(ring);
+    }
+    const ball = makeBall(0.5, col, {rough:0.3, emissive:0x441122, ei:0.5, candy:true});
+    ball.position.set(px, 5.85, 4);
+    g.add(ball);
   }
-  const sbanner = makeBox(7.4, 0.9, 0.28, PAL.candyBlue, {emissive:0x113366, ei:0.55});
-  sbanner.position.set(0, 5.0, 4);
-  g.add(sbanner);
+  // checker start line on the road
+  {
+    const nBlk = Math.round((hr0*2)/0.5), bw = (hr0*2)/nBlk;
+    for(let bi = 0; bi < nBlk; bi++){
+      const blk = makeBox(bw*0.96, 0.05, 0.5, bi%2 ? PAL.candyPink : PAL.candyWhite, {rough:0.6});
+      blk.position.set(-hr0 + bw/2 + bi*bw, 0.035, 4);
+      g.add(blk);
+    }
+  }
 }
 
 function buildCoins(g, L){
   for(let i=0;i<L.coins.length;i++){
     const cc = L.coins[i];
-    const coin = new THREE.Mesh(_GEO.torus, mat(PAL.candyYellow,{emissive:0x7a5800, ei:0.9, metal:0.35, rough:0.22, candy:true}));
+    // deep gold with a warm glow: pale yellow vanished against the pale floor
+    const coin = new THREE.Mesh(_GEO.torus, mat(0xffa51f,{emissive:0x7a3d00, ei:0.85, metal:0.45, rough:0.25, candy:true}));
     coin.scale.setScalar(0.32);
     coin.position.set(cc[0], cc[1], cc[2]);
     g.add(coin);
@@ -1084,11 +1125,10 @@ function buildLevel(index){
     if(cur < z1+6) segs.push([cur, z1+6]);
   }
 
-  // road material
-  const slabMat = L.theme==='honey' ? mat(PAL.honeyDeep,{rough:0.5,emissive:0x332200,ei:0.3})
-    : L.theme==='storm' ? mat(PAL.trackPurple,{rough:0.55,emissive:0x140a2e,ei:0.3})
-    : L.theme==='canyon' ? mat(0x3e6e58,{rough:0.7,emissive:0x0a2018,ei:0.25})
-    : mat(PAL.trackBlue,{rough:0.55,emissive:0x0a1040,ei:0.32});
+  // road = dark kerb slab with a pale walking plate on top (see WALK)
+  const WC = walkColors(L);
+  const slabMat = mat(WC.kerb, {rough:0.6});
+  const plateMat = mat(WC.top, {rough:0.8});
 
   // road slab SEGMENTS (holes at voids so the water below is visible)
   for(const sg of segs){
@@ -1099,6 +1139,13 @@ function buildLevel(index){
     roadSlab.position.set((x0+x1)/2, -0.5, (sg[0]+sg[1])/2);
     roadSlab.receiveShadow = true;
     g.add(roadSlab);
+    // pale walking surface, inset so a kerb band frames it on both sides
+    // (top sits 2cm proud of the collision plane — under the beans' feet)
+    const plate = new THREE.Mesh(_GEO.box, plateMat);
+    plate.scale.set(wRoad-0.9, 0.04, len-0.02);
+    plate.position.set((x0+x1)/2, 0, (sg[0]+sg[1])/2);
+    plate.receiveShadow = true;
+    g.add(plate);
     // dark cliff rim at each cut edge (makes the drop read clearly)
     for(const ez of sg){
       if(ez <= -5.9 || ez >= z1+5.9) continue;
@@ -1116,14 +1163,17 @@ function buildLevel(index){
     const zs = i*2+1;
     if(inBand(zs, 0.3) || inLane(zs)) continue;
     const s = makeBox(wRoad*0.42, 0.026, 0.5, i%2?PAL.candyPink:PAL.candyBlue, {rough:0.65, emissive:0x120a26, ei:0.28});
-    s.position.set((x0+x1)/2, 0.015, zs);
+    s.position.set((x0+x1)/2, 0.038, zs);
     g.add(s);
   }
 
-  // spawn pad
-  const spawnPad = makeBox(6.4, 0.22, 2.8, PAL.candyWhite, {emissive:0x514733, ei:0.4});
+  // spawn pad (pink cushion with a white stripe: plain white vanished into the pale road)
+  const spawnPad = makeBox(6.4, 0.22, 2.8, PAL.bubblegum, {emissive:0x331022, ei:0.25});
   spawnPad.position.set(L.spawn[0], 0.11, L.spawn[2]-1.6);
   g.add(spawnPad);
+  const spawnStripe = makeBox(6.0, 0.24, 0.4, PAL.candyWhite);
+  spawnStripe.position.set(L.spawn[0], 0.11, L.spawn[2]-1.6);
+  g.add(spawnStripe);
 
   // end walls (back + far past finish); sides are handled by roadXAt clamp
   addSolidBox(0, 2.0, -3.4, wRoad/2+2.0, 4.0, 0.45, 'wall');
@@ -1141,13 +1191,9 @@ function buildLevel(index){
       g.add(rail);
     }
   }
-  // translucent side walls (visual only, full length)
-  for(let si=0; si<2; si++){
-    const side = si===0?-1:1;
-    const wall = makeBox(0.9, 4.0, z1+17, PAL.candyDeep, {rough:0.5, transparent:true, opacity:0.14});
-    wall.position.set(side===-1?x0-0.85:x1+0.85, 2.0, z1/2-4);
-    g.add(wall);
-  }
+  // (No translucent side walls any more. They tinted the whole view whenever
+  // the orbit camera swung outside the road — a red-purple veil over the
+  // picture — and the kerb band + rails now mark the road edge on their own.)
 
   buildPodium(g, L);
   buildCoins(g, L);

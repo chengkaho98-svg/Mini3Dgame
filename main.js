@@ -149,6 +149,7 @@ const AU = {
   boing(){ this.tone({freq:230, to:640, dur:0.09, vol:0.2}); this.tone({freq:640, to:260, dur:0.2, vol:0.16, at:0.09}); },
   bump(){ this.noise({from:520, to:170, dur:0.13, vol:0.2, q:1.2}); this.tone({freq:115, to:58, dur:0.13, vol:0.2}); },
   hit(){ this.noise({from:1100, to:160, dur:0.32, vol:0.3, type:'lowpass'}); this.tone({freq:85, to:38, dur:0.28, vol:0.3}); },
+  thud(){ this.noise({from:420, to:150, dur:0.09, vol:0.1, q:1.2}); this.tone({freq:130, to:70, dur:0.09, vol:0.1}); },
   whoosh(){ this.noise({from:320, to:2600, dur:0.16, vol:0.18, q:1.5}); this.noise({from:2600, to:600, dur:0.22, vol:0.14, q:1.5, at:0.16}); },
   fall(){ this.tone({freq:720, to:170, dur:0.5, vol:0.13, type:'triangle'}); this.noise({from:1400, to:260, dur:0.4, vol:0.24, type:'lowpass', at:0.46}); },
   cd(n){ if(n === 0){ this.bell(880, 0, 0.34, 0.16); this.bell(1320, 0.02, 0.3, 0.1); } else this.bell(587, 0, 0.1, 0.14); },
@@ -278,9 +279,18 @@ function onResize(){
   if(S.composer) S.composer.setSize(innerWidth, innerHeight);
   if(S.ssaoPass) S.ssaoPass.setSize(innerWidth, innerHeight);
 }
+// The composer draws into off-screen targets, which bypasses the canvas's own
+// anti-aliasing — without MSAA on those targets every edge in the final
+// picture stair-steps and shimmers while the camera moves.
+function msaaTarget(w, h){
+  try{
+    const pr = S.renderer.getPixelRatio();
+    return new T.WebGLRenderTarget(Math.max(1, Math.round(w*pr)), Math.max(1, Math.round(h*pr)), { type: T.HalfFloatType, samples: 4 });
+  }catch(e){ return undefined; }   // EffectComposer falls back to its own target
+}
 function buildComposer(){
   try{
-    const c = new EffectComposer(S.renderer);
+    const c = new EffectComposer(S.renderer, msaaTarget(innerWidth, innerHeight));
     c.addPass(new RenderPass(S.scene, S.camera));
     // ambient occlusion: soft contact shadows where props meet the floor, so
     // the scene reads as solid objects rather than stickers on a plane
@@ -290,6 +300,9 @@ function buildComposer(){
       ssao.minDistance = 0.001;
       ssao.maxDistance = 0.14;
       ssao.output = SSAOPass.OUTPUT.Default;
+      // SSAO re-renders the scene into a target of its own and THAT is the
+      // picture we see — without MSAA here the composer's target is bypassed
+      ssao.beautyRenderTarget.samples = 4;
       c.addPass(ssao);
       S.ssaoPass = ssao;
     }
@@ -481,7 +494,8 @@ function nameTagSprite(name, colorHex, isHuman){
   ctx.fillText(name, 128, 33);
   const tex = new T.CanvasTexture(cnv);
   const spr = new T.Sprite(new T.SpriteMaterial({map:tex, depthTest:false, transparent:true}));
-  spr.scale.set(1.75, 0.44, 1);
+  // players get the big tag; bots a smaller one (there are nine of them)
+  spr.scale.set(isHuman ? 1.75 : 1.3, isHuman ? 0.44 : 0.33, 1);
   spr.position.y = 1.62;
   return spr;
 }
@@ -539,13 +553,14 @@ function buildBean(colorHex, name, isHuman){
   let outline = null;
   if(isHuman){
     outline = new T.Mesh(GEO.cap, OUTLINE_MAT);
-    outline.scale.setScalar(1.13);
+    outline.scale.setScalar(1.10);
     outline.position.y = CY_H/2;
     outline.renderOrder = -1;
     inner.add(outline);
   }
-  g.add(nameTagSprite(name, colorHex, isHuman));
-  return {g, inner, armLP, armRP, legL, legR, body, outline};
+  const tag = nameTagSprite(name, colorHex, isHuman);
+  g.add(tag);
+  return {g, inner, armLP, armRP, legL, legR, body, outline, tag};
 }
 
 // one shared outline material: unlit white, no depth writes, slightly pulsing
@@ -919,7 +934,9 @@ function stepBody(B, intent, dt, r){
   // --- getting up ---
   if(!B.upright){
     B.fallT += dt;
-    const need = 0.45 + (B.tripSev||0)*0.35;
+    // Players are back on their feet sooner than bots. Bots keep the longer
+    // stumble on purpose: it is what staggers a crowd after a mass knock-down.
+    const need = (r && r.kind === 'human') ? 0.3 + (B.tripSev||0)*0.2 : 0.45 + (B.tripSev||0)*0.35;
     if(B.fallT > need){
       B.upright = true; B.fallT = 0; B.tripSev = 0;
       B.squash = 0.25;
@@ -992,7 +1009,16 @@ function resolveSolids(B, r){
       }
       else if(m === pxL){ B.pos.x = c.min.x - r_ - 0.001; if(B.vel.x>0) B.vel.x = 0; }
       else if(m === pxR){ B.pos.x = c.max.x + r_ + 0.001; if(B.vel.x<0) B.vel.x = 0; }
-      else if(m === pzL){ B.pos.z = c.min.z - r_ - 0.001; if(B.vel.z>0) B.vel.z = 0; }
+      else if(m === pzL){
+        if(tag === 'crush'){
+          // A piston never throws a bean back out the way it came. (It used
+          // to: a bean under the front half when the slab landed was ejected
+          // backwards, lay there, crawled back in, got crushed again… for
+          // ever.) Running in fast — spat out the far side. Otherwise it is
+          // squashed where it stands and walks on once the slab lifts.
+          if(B.vel.z > 2) B.pos.z = c.max.z + r_ + 0.001;
+        } else { B.pos.z = c.min.z - r_ - 0.001; if(B.vel.z>0) B.vel.z = 0; }
+      }
       else { B.pos.z = c.max.z + r_ + 0.001; if(B.vel.z<0) B.vel.z = 0; }
       if(c._bump){
         if(now - (B.bumpCd||0) > 0.35){
@@ -1021,6 +1047,15 @@ function resolveSolids(B, r){
         }
         continue;
       }
+      // SPINNING ARMS (windmill blades, rotator arms) only BLOCK. They shove
+      // you out of the way like a moving wall — never a knock-down.
+      if(tag === 'mill' || tag === 'rotor'){
+        if(now - B.whackCd > 0.5 && (B.graceT||0) <= 0){
+          B.whackCd = now;                        // one soft thud per contact
+          if(r && r.kind==='human') AU.thud();
+        }
+        continue;
+      }
       if(now - B.whackCd > 0.6 && (B.graceT||0) <= 0){
         B.whackCd = now;
         if(tag === 'roller'){
@@ -1043,14 +1078,6 @@ function resolveSolids(B, r){
           tripBody(B, 1.1);
           B.vel.y = -3;
           if(r && r.kind==='human'){ AU.hit(); toast('😵 被壓扁了！'); }
-        } else if(tag === 'mill' || tag === 'rotor'){
-          const nx = m===pxL ? -1 : m===pxR ? 1 : 0;
-          const nz = m===pzL ? -1 : m===pzR ? 1 : 0;
-          B.vel.x = nx*4 + (Math.random()-0.5)*2;
-          B.vel.z = nz*4 + 1.2;
-          B.vel.y = 3.0;
-          tripBody(B, 0.35);
-          if(r && r.kind==='human'){ AU.bump(); toast('🌀 被扇飛了！'); }
         } else if(tag === 'pend'){
           const nx = m===pxL ? -1 : m===pxR ? 1 : 0;
           const nz = m===pzL ? -1 : m===pzR ? 1 : 0;
@@ -1547,12 +1574,13 @@ function makeView(racer){
 const SPLIT_SSAO_MAX_VIEWS = 2;
 function buildViewComposer(v, w, h, withSSAO){
   try{
-    const c = new EffectComposer(S.renderer);
+    const c = new EffectComposer(S.renderer, msaaTarget(w, h));
     c.setSize(w, h);
     c.addPass(new RenderPass(S.scene, v.cam));
     if(SSAO_ON && withSSAO){
       const ssao = new SSAOPass(S.scene, v.cam, w, h);
       ssao.kernelRadius = 0.55; ssao.minDistance = 0.001; ssao.maxDistance = 0.14;
+      ssao.beautyRenderTarget.samples = 4;   // the picture we see comes from this target
       c.addPass(ssao);
     }
     c.addPass(new UnrealBloomPass(new T.Vector2(w, h), 0.32, 0.62, 0.82));
@@ -1616,10 +1644,10 @@ function renderRace(dt){
       if(usePost){
         // (re)build this view's chain when it is missing or was resized
         const withSSAO = n <= SPLIT_SSAO_MAX_VIEWS;
-        if(!v.comp || v.compW !== vw || v.compH !== vh || v.compSSAO !== withSSAO){
+        if(!v.comp || v.compW !== vw || v.compH !== vh || v.compSSAO !== withSSAO || v.compPR !== S.curPR){
           disposeViewComposer(v);
           v.comp = buildViewComposer(v, vw, vh, withSSAO);
-          v.compW = vw; v.compH = vh; v.compSSAO = withSSAO;
+          v.compW = vw; v.compH = vh; v.compSSAO = withSSAO; v.compPR = S.curPR;
         }
         if(v.comp){
           // the chain renders full-target; confine it to this column
@@ -1711,9 +1739,9 @@ function updateBeanVisual(r, dt){
   const sq = B.squash;
   const sy = 1 + sq, sxz = 1 - sq*0.6;
   inner.scale.set(sxz, sy, sxz);
-  // outline shell breathes so the player's bean stays easy to spot
+  // steady outline (it used to "breathe": a pulsing halo reads as flicker)
   if(P.outline){
-    P.outline.scale.setScalar(1.13 + 0.03*Math.sin(S.worldT*4.5));
+    P.outline.scale.setScalar(1.10);
   }
   // fan hover spin flair
   if(B.inFan){
@@ -2049,20 +2077,62 @@ function stepSim(){
 }
 // adaptive resolution: keep 60fps by scaling render resolution
 S.fpsEMA = 60; S.basePR = Math.min(devicePixelRatio, 2); S.curPR = S.basePR;
-S.prCheckT = 0;
+S.prCheckT = 0; S.prGoodT = 0;
 function adaptiveRes(dt){
   S.fpsEMA += (1/Math.max(0.001, dt) - S.fpsEMA) * 0.05;
   S.prCheckT += dt;
+  // the resolution only climbs back after a long spell of good frames, so a
+  // machine sitting on the edge does not flip-flop between sharp and soft
+  S.prGoodT = S.fpsEMA > 57 ? (S.prGoodT||0) + dt : 0;
   if(S.prCheckT < 2) return;
   S.prCheckT = 0;
-  if(S.fpsEMA < 45 && S.curPR > 1){
-    S.curPR = Math.max(1, S.curPR - 0.25);
-    S.renderer.setPixelRatio(S.curPR);
-    if(S.composer) S.composer.setSize(innerWidth, innerHeight);
-  } else if(S.fpsEMA > 57 && S.curPR < S.basePR){
-    S.curPR = Math.min(S.basePR, S.curPR + 0.25);
-    S.renderer.setPixelRatio(S.curPR);
-    if(S.composer) S.composer.setSize(innerWidth, innerHeight);
+  let next = S.curPR;
+  if(S.fpsEMA < 45 && S.curPR > 1) next = Math.max(1, S.curPR - 0.25);
+  else if(S.prGoodT > 6 && S.curPR < S.basePR) next = Math.min(S.basePR, S.curPR + 0.25);
+  if(next === S.curPR) return;
+  S.curPR = next;
+  S.renderer.setPixelRatio(S.curPR);
+  // The composer keeps a pixel ratio of its own. Without this line its targets
+  // stayed at the launch resolution and "adaptive resolution" scaled nothing
+  // but the canvas. (Split views rebuild on v.compPR, see renderRace.)
+  if(S.composer){ S.composer.setPixelRatio(S.curPR); S.composer.setSize(innerWidth, innerHeight); }
+}
+// ================= name tags =================
+// Every racer has a tag, but ten translucent labels pile into an unreadable
+// smear whenever the pack bunches up. Humans always keep theirs; a bot's tag
+// hides when it is far from the camera or would land on top of a nearer tag.
+// (Decided from view 0's camera: tags belong to the shared scene, so split
+// columns cannot each choose their own set.)
+const TAG_V = new T.Vector3();
+const TAG_BOT_RANGE = 14, TAG_BOT_RANGE_SPLIT = 8;
+function updateNameTags(){
+  const cam = S.camera;
+  if(!cam || !racers.length) return;
+  cam.updateMatrixWorld();
+  const humans = racers.filter(r=>r.kind==='human').length;
+  const range = humans > 1 ? TAG_BOT_RANGE_SPLIT : TAG_BOT_RANGE;
+  const W = humans > 1 ? innerWidth/humans : innerWidth, H = innerHeight;
+  const cand = [];
+  for(const r of racers){
+    const spr = r.parts && r.parts.tag;
+    if(!spr) continue;
+    TAG_V.copy(r.mesh.position); TAG_V.y += 1.62;
+    const d = TAG_V.distanceTo(cam.position);
+    TAG_V.project(cam);
+    const onScreen = TAG_V.z < 1 && TAG_V.x > -1.1 && TAG_V.x < 1.1 && TAG_V.y > -1.1 && TAG_V.y < 1.1;
+    if(onScreen && (r.kind === 'human' || d <= range)){
+      const pxPerM = (H*0.5) / (Math.tan(cam.fov*Math.PI/360) * Math.max(0.5, d));
+      cand.push({ r, x: (TAG_V.x*0.5+0.5)*W, y: (-TAG_V.y*0.5+0.5)*H, w: spr.scale.x*pxPerM, h: spr.scale.y*pxPerM, d });
+    } else {
+      spr.visible = false;
+    }
+  }
+  cand.sort((a,b)=>((b.r.kind==='human') - (a.r.kind==='human')) || a.d - b.d);   // humans first, then nearest
+  const kept = [];
+  for(const c of cand){
+    const clash = kept.some(k => Math.abs(k.x - c.x) < (k.w + c.w)*0.5 && Math.abs(k.y - c.y) < (k.h + c.h)*0.5);
+    c.r.parts.tag.visible = !clash;
+    if(!clash) kept.push(c);
   }
 }
 function frame(now){
@@ -2094,6 +2164,7 @@ function frame(now){
     if(steps === 6) acc = 0;
     if(S.particles) S.particles.update(dt);
     for(const r of racers) updateBeanVisual(r, dt);
+    updateNameTags();
     if(S.water) S.water.material.uniforms.tt.value = S.worldT;
     updateHints();
   }
